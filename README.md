@@ -5,81 +5,81 @@
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.51-FF4B4B?logo=streamlit&logoColor=white)
 ![Milvus](https://img.shields.io/badge/Milvus-langchain--milvus-00A1EA)
 
-面向私家车主的智能客服 Agent：日常车辆问答走聊天子图，月度车辆健康报告走独立报告子图，报告流程内建 **AI 质检自动重生成** 与 **人工审阅中断（interrupt / resume）**。配套 **RAG 知识库**、**多级记忆**、**自建行为评测**，前端为 Streamlit。
+面向私家车主的智能客服：日常用车问题直接对话解答；需要看车况时，基于车辆使用数据生成月度报告，报告先经 AI 质检，再由车主确认后才算定稿。系统同时记录车主的车型、充电习惯、报告要求等信息，用得越久越贴合个人情况。
 
 ## 界面预览
 
-| 首页 | 聊天问答 |
+| 车主进入会话，按账号区分历史会话 | 围绕用车、保养、故障等问题多轮问答 |
 | --- | --- |
 | ![首页](docs/screenshots/01-home.png) | ![聊天问答](docs/screenshots/02-chat.png) |
-| **报告人工审阅（interrupt）** | **报告正文与质检结果** |
+| **报告生成后交由车主确认**：可接受、提修改意见或取消 | **基于车辆使用数据生成报告**：先 AI 质检，再交人工审阅 |
 | ![报告审阅](docs/screenshots/03-report-review.png) | ![报告正文](docs/screenshots/04-report-content.png) |
 
 ## 核心能力
 
-- **双场景路由**：先用「报告 / 报表 / report」关键词命中报告场景，未命中再交给小模型做结构化意图判定，失败兜底为聊天。
-- **报告闭环**：生成草稿 → 工具补数据 → AI 质检打分 → 低于 80 分自动回炉（最多 3 次）→ 人工审阅（接受 / 修改 / 取消）→ 定稿落库。
-- **人工审阅环**：`interrupt()` 挂起工作流，前端收集审阅意见后用 `Command(resume=...)` 恢复；选择「修改」会把建议写入长期偏好，后续报告自动遵守。
-- **多级记忆**：会话上下文、长期用户画像 / 偏好 / 事实、追加型报告要求、历史消息摘要压缩。
-- **RAG 问答**：特斯拉车主手册分册入 Milvus，按 MD5 去重，支持 `rag_search` 工具检索。
-- **可靠性**：节点级 `RetryPolicy`、工具调用重试与日志钩子、LLM 空响应重试、失败降级为人工审阅。
-- **自建评测**：基于 LangChain callback 采集工具 / 节点 / 中断等行为事实，表驱动断言，不依赖托管平台。
+- **两类需求分开处理**：日常用车问题即时对话回复；涉及月度车辆报告时进入专门的报告流程，避免闲聊和出报告互相干扰。
+- **报告先自检，再交人审**：初稿生成后由 AI 按统一标准打分，不达标自动重写（最多 3 轮）；通过或重试耗尽后交给车主确认，可接受、提修改意见或取消，确认后报告归档入库。
+- **车主的要求会被记住**：确认环节提出的修改意见会存为长期偏好，下次出报告自动遵守，不需要每次重复交代。
+- **越用越懂车主**：车型、车龄、充电习惯、常用路线、报告要求等分类沉淀；对话过长时自动摘要压缩，长篇沟通也不会丢上下文。
+- **回答有据可依**：车辆手册、保养规范等资料入库检索，涉及专业问题时优先引用手册内容，而不是只凭模型常识作答。
+- **异常不打断服务**：工具调用失败自动重试并记录日志，重试无效时给出提示继续往下走；质检环节出问题直接转人工审阅，不会把车主卡在半路。
+- **效果可回归验证**：内置评测用例，检查改动后工具是否调对、报告是否正常进入审阅、内部报错是否泄漏给车主，改一处不至于坏一片。
 
 ## 架构总览
 
 ```mermaid
 flowchart TD
-    U["用户输入"] --> A["Streamlit app.py"]
-    A --> P["GraphAgent 父图"]
-    P --> S["summarize_node<br/>历史超阈值压缩"]
-    S --> I{"intent_analysis<br/>关键词优先 · 模型兜底"}
+    U["车主输入"] --> A["Streamlit 前端"]
+    A --> P["会话总入口"]
+    P --> S["历史整理<br/>对话过长时自动摘要"]
+    S --> I{"判断车主需求"}
 
-    I -->|chat| C1["chat_scene_node"]
-    I -->|report| R1["messages_transform_node<br/>注入历史偏好"]
+    I -->|"日常用车问题"| C1["对话解答"]
+    I -->|"要看车辆报告"| R1["读取车主历史偏好"]
 
-    C1 --> C2{"有 tool_calls?"}
-    C2 -->|是| C3["ToolNode · 8 个工具"]
+    C1 --> C2{"需要查资料?"}
+    C2 -->|"是"| C3["调用工具<br/>手册检索 · 记忆读写 · 报告回查"]
     C3 --> C1
-    C2 -->|否| E["END"]
+    C2 -->|"否"| E["回复车主"]
 
-    R1 --> R2["report_scene_node<br/>生成报告草稿"]
-    R2 --> R3{"有 tool_calls?"}
-    R3 -->|是| R4["ToolNode · 5 个工具"]
+    R1 --> R2["拉取车辆数据<br/>生成报告初稿"]
+    R2 --> R3{"还需要补数据?"}
+    R3 -->|"是"| R4["调用工具<br/>车辆数据 · 手册 · 历史报告"]
     R4 --> R2
-    R3 -->|否| R5["quality_agent_node<br/>QualityScore 0~100"]
-    R5 -->|"分数 < 80 且未超 3 次"| R2
-    R5 -->|"达标 / 重试耗尽 / 解析失败"| R6["user_decision_node<br/>interrupt 挂起"]
-    R6 -->|接受| R7[("artifacts 落库")]
-    R6 -->|修改| R8["追加型偏好写入"] --> R2
-    R6 -->|取消| E
+    R3 -->|"否"| R5["AI 质检打分<br/>0~100"]
+    R5 -->|"低于 80 分且未超 3 轮"| R2
+    R5 -->|"达标 / 重写次数用尽 / 质检异常"| R6["交车主确认<br/>流程挂起等待"]
+    R6 -->|"接受"| R7[("报告归档入库")]
+    R6 -->|"提修改意见"| R8["记录为长期偏好"] --> R2
+    R6 -->|"取消"| E
     R7 --> E
 ```
 
-- 父图见 [agent/graph_agent.py](agent/graph_agent.py)：`OverAllState` 继承 `MessagesState`，`SqliteSaver` 存检查点、`SqliteStore` 存长期记忆，`compile(checkpointer=..., store=...)`。
-- 聊天子图见 [agent/subgraphs/chat_subgraph.py](agent/subgraphs/chat_subgraph.py)，报告子图见 [agent/subgraphs/report_subgraph.py](agent/subgraphs/report_subgraph.py)。
+- 会话总入口在 [agent/graph_agent.py](agent/graph_agent.py)：对话过程用 `SqliteSaver` 存检查点、车主长期信息用 `SqliteStore` 保存，所以车主确认报告时流程可以挂起，之后从原位置继续，不用重跑整段对话。
+- 日常问答与报告生成各自闭环，分别在 [chat_subgraph.py](agent/subgraphs/chat_subgraph.py) 与 [report_subgraph.py](agent/subgraphs/report_subgraph.py)。
 
 ## 关键实现
 
-### 1. 报告质检与回炉
+### 1. 报告自检与重写
 
-质检模型通过 `with_structured_output(QualityScore)` 输出 0~100 的整数分数：
+报告初稿不会直接给车主，先由质检模型按统一标准打分（0~100），不达标就带着质检意见重写：
 
 | 情况 | 处理 |
 | --- | --- |
-| 分数 ≥ 80 | 进入人工审阅 |
-| 分数 < 80 且重生成次数 ≤ 3 | `Command(goto="report_scene_node")` 带质检意见重新生成 |
-| 分数 < 80 且重生成次数 > 3 | 降级为人工审阅（`quality_score = -1`） |
-| 质检结果解析失败 | 同样降级为人工审阅，不中断整条链路 |
+| 分数 ≥ 80 | 进入车主确认环节 |
+| 分数 < 80 且重写次数 ≤ 3 | `Command(goto="report_scene_node")` 带质检意见重新生成 |
+| 分数 < 80 且重写次数 > 3 | 降级为人工确认（`quality_score = -1`） |
+| 质检结果解析失败 | 同样转人工确认，不中断整条链路 |
 
-### 2. 人工审阅中断
+### 2. 报告确认环节
 
-`user_decision_node` 内调用 `interrupt()` 把草稿报告交给前端，Streamlit 用 `segmented_control` 收集决策：
+`user_decision_node` 内调用 `interrupt()` 把草稿报告交给前端，Streamlit 用 `segmented_control` 收集车主的决定：
 
-- **接受**：报告写入 `artifacts` 表，返回 `artifact_id`，可通过工具回查。
-- **修改**：修改建议以追加型记忆写入 `偏好 / 报告要求`，然后回到生成节点重写。
-- **取消**：直接结束本次报告流程。
+- **接受**：报告写入 `artifacts` 表并返回 `artifact_id`，后续可随时回查。
+- **修改**：修改意见存为追加型偏好，回到生成节点重写。
+- **取消**：结束本次报告流程。
 
-### 3. 多级记忆
+### 3. 记忆分层
 
 | 层级 | 载体 | 隔离键 | 说明 |
 | --- | --- | --- | --- |
@@ -88,29 +88,30 @@ flowchart TD
 | 追加型记忆 | 同上，`append_attrs: [报告要求]` | `user_id` | 同 key 多次写入累积去重，超上限截断；其余分类为覆盖型 |
 | 历史压缩 | `summarize_node` | `thread_id` | 消息数超 `summarization_trigger` 时摘要旧消息并重建消息列表 |
 | 会话管理 | [session_service.py](services/session_service.py) | `user_id` | 会话创建与查询，始终按 `user_id` 过滤 |
-| 产物库 | [artifact_service.py](services/artifact_service.py) | `user_id` | 定稿报告落 `databases/business.db` |
+| 报告归档 | [artifact_service.py](services/artifact_service.py) | `user_id` | 定稿报告落 `databases/business.db` |
 
-### 4. 工具层
+### 4. 数据与操作能力
 
-工具定义在 [agent/tools/agent_tools.py](agent/tools/agent_tools.py)，`user_id` 通过 `RunnableConfig` 注入，模型无法伪造：
+工具定义在 [agent/tools/agent_tools.py](agent/tools/agent_tools.py)，车主身份由 `RunnableConfig` 注入，模型无法指定别人：
 
 | 工具 | 作用 |
 | --- | --- |
-| `rag_search` | Milvus 向量检索知识库 |
+| `rag_search` | 检索车辆手册与保养规范 |
 | `get_current_month` / `get_weather` / `get_user_location` | 时间、天气、定位 |
-| `fetch_external_data` | 按月份读取用户车辆数据（档案 / 健康 / 耗材 / 横向对比） |
-| `save_long_term_memory` / `get_long_term_memory` | 长期记忆读写，Pydantic `args_schema` 约束分类-属性 |
-| `get_user_artifacts_overview` / `get_user_artifact_detail` | 历史产物概览与详情 |
+| `fetch_external_data` | 按月份读取车主车辆数据（档案 / 健康 / 耗材 / 横向对比） |
+| `save_long_term_memory` / `get_long_term_memory` | 长期记忆读写，分类与属性有固定取值范围，避免记错位置 |
+| `get_user_artifacts_overview` / `get_user_artifact_detail` | 历史报告概览与详情 |
 
 聊天子图挂载 8 个工具，报告子图挂载 5 个。
 
-### 5. RAG
+### 5. 知识库问答
 
-- `langchain-milvus` 本地文件模式（`milvus.db/`），`AUTOINDEX + COSINE`。
-- `RecursiveCharacterTextSplitter` 分块，`chunk_size` / `chunk_overlap` / `separators` 均在 [config/milvus.yaml](config/milvus.yaml)。
-- 入库文件以 MD5 记录去重（`rag/md5_hex_store.db`），知识库源文件位于 `data/`。
+- 车辆手册与保养规范按段落切分后存入向量库，检索时按语义相似度取最相关的几段作为回答依据。
+- 分块长度、重叠长度与分隔符都在 [config/milvus.yaml](config/milvus.yaml) 中可调，改配置即可，不用动代码。
+- 同一份文件重复入库会被 MD5 记录拦住，避免重复内容影响检索结果。
+- 采用 `langchain-milvus` 本地文件模式（`milvus.db/`），无需单独部署向量库服务。
 
-### 6. 自建评测
+### 6. 效果回归评测
 
 ```bash
 python -m evals.runner    # 全绿退出码 0，任一断言失败退出码 1
@@ -121,7 +122,7 @@ python -m evals.runner    # 全绿退出码 0，任一断言失败退出码 1
 - [evals/cases.jsonl](evals/cases.jsonl)：声明 `expect_tools` / `expect_scene` / `expect_interrupted` / `expect_no_tools` 与多轮 `resume_decision`。
 - [evals/runner.py](evals/runner.py)：每次运行重置评测库（带路径校验），逐 case 新建隔离用户与线程，支持两轮中断恢复。
 
-断言的是**行为**（调了哪个工具、进了哪个子图、是否中断、是否把内部错误漏给用户），不是文本措辞，因此不会因模型改写而假红。
+断言的是**行为**（调了哪个工具、进哪个子图、是否中断、是否把内部错误漏给车主），不是文本措辞，因此不会因为模型换了说法就误报失败。
 
 ## 快速开始
 
@@ -177,21 +178,21 @@ python -m evals.runner
 ## 项目结构
 
 ```text
-agent/graph_agent.py          父图：意图路由、历史压缩、流式输出与中断转发
-agent/subgraphs/              chat_subgraph.py（对话 + 工具循环）
-                              report_subgraph.py（生成 - 质检 - 审阅环）
+agent/graph_agent.py          会话总入口：判断需求、整理历史、流式输出、报告确认挂起
+agent/subgraphs/              chat_subgraph.py（日常问答与工具调用）
+                              report_subgraph.py（出报告 - 质检 - 车主确认）
 agent/tools/agent_tools.py    工具定义
 model/factory.py              模型工厂与 provider 注册表
 rag/                          rag_service.py 检索服务
                               vector_store.py 分块入库与 MD5 去重
-services/                     session / artifact / long_term_memory 服务
+services/                     会话、报告归档、长期记忆
 utils/                        配置、日志、路径、提示词、钩子、流式提示
 config/                       agent / business / memory / milvus / prompt / rag
 prompts/                      system / report / report_quality / intent / summary
 data/                         知识库源文件与外部业务数据
-evals/                        callback 采集 + 表驱动判定 + runner
+evals/                        行为采集 + 表驱动断言 + 执行入口
 docs/screenshots/             README 展示截图
-app.py                        Streamlit 入口（流式渲染、中断审阅面板）
+app.py                        Streamlit 入口（流式渲染、报告确认面板）
 ```
 
 ## 配置说明
@@ -201,7 +202,7 @@ app.py                        Streamlit 入口（流式渲染、中断审阅面�
 | `config/rag.yaml` | 对话 / 嵌入模型名（provider 前缀决定走哪个工厂） |
 | `config/milvus.yaml` | 向量库目录、集合名、top-k、分块与分隔符、维度 |
 | `config/memory.yaml` | 记忆库路径、长期记忆分类与属性枚举、追加型 attr、摘要阈值 |
-| `config/business.yaml` | 业务库路径、产物与会话表名 |
+| `config/business.yaml` | 业务库路径、报告归档与会话表名 |
 | `config/prompt.yaml` | 五个提示词模板路径 |
 | `config/agent.yaml` | 外部报告数据源路径 |
 
@@ -209,15 +210,15 @@ app.py                        Streamlit 入口（流式渲染、中断审阅面�
 
 | 类别 | 选型 |
 | --- | --- |
-| Agent 编排 | LangGraph 1.2.11（父图 + 双子图、checkpointer、store、interrupt / resume） |
+| 编排框架 | LangGraph 1.2.11（父图 + 双子图、checkpointer、store、interrupt / resume） |
 | 模型接入 | LangChain 1.3.16 `init_chat_model` / `init_embeddings`，Ollama / DeepSeek |
 | 向量库 | Milvus（langchain-milvus 本地文件模式） |
-| 持久化 | SQLite（检查点、Store、会话、产物、业务数据） |
+| 持久化 | SQLite（检查点、Store、会话、报告归档、业务数据） |
 | 前端 | Streamlit 1.51 |
 | 语言 | Python 3.13 |
 
 ## 说明
 
-- 仓库内车辆数据为演示数据（`data/external/records.csv`），`app.py` 默认以 `user_id=1010` 演示。
-- 天气、定位、当前月份工具为演示实现，可替换为真实服务。
-- 切换模型只需修改 `config/rag.yaml` 一行；密钥与地址统一走 `.env`，不入库不入仓。
+- 仓库内车辆数据为演示数据（`data/external/records.csv`），`app.py` 默认以 `user_id=1010` 演示，可替换为真实车主数据源。
+- 天气、定位、当前月份为演示实现，接入真实服务只需替换对应工具函数，上层流程不用改。
+- 换模型只改 `config/rag.yaml` 一行；密钥与地址统一走 `.env`，不入库不入仓。
